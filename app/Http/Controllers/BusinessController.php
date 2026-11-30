@@ -6,6 +6,8 @@ use Illuminate\Http\Request;
 use App\Models\Business;
 use App\Models\BusinessFile;
 use Illuminate\Support\Facades\Http;
+use Illuminate\Support\Facades\Storage;
+use Smalot\PdfParser\Parser;
 
 class BusinessController extends Controller
 {
@@ -54,7 +56,54 @@ class BusinessController extends Controller
 
         $generatedWebsite = '';
         $generationMethod = 'AI';
+// Get uploaded image files
+$imageFiles = BusinessFile::where('business_id', $business->id)
+    ->whereIn('file_type', ['image/jpeg', 'image/png', 'image/jpg'])
+    ->get();
 
+$uploadedImages = '';
+
+foreach ($imageFiles as $image) {
+    $imageUrl = asset('storage/' . $image->file_path);
+
+    $uploadedImages .= '<img src="' . htmlspecialchars($imageUrl, ENT_QUOTES, 'UTF-8') . '" 
+        alt="Business Image" 
+        style="width:100%; max-width:400px; height:auto; border-radius:12px; margin:10px;">';
+}
+        // Extract text from uploaded PDF files
+        $extractedFileText = '';
+
+        $businessFiles = BusinessFile::where(
+            'business_id',
+            $business->id
+        )->get();
+
+        $pdfParser = new Parser();
+
+        foreach ($businessFiles as $file) {
+
+            $extension = strtolower(
+                pathinfo($file->file_name, PATHINFO_EXTENSION)
+            );
+
+            if (
+                $extension === 'pdf' &&
+                Storage::disk('public')->exists($file->file_path)
+            ) {
+                try {
+                    $pdf = $pdfParser->parseFile(
+                        Storage::disk('public')->path($file->file_path)
+                    );
+
+                    $extractedFileText .= "\n" . $pdf->getText();
+
+                } catch (\Throwable $e) {
+                    // Skip PDFs that cannot be read
+                }
+            }
+        }
+
+        // Prepare AI prompt
         $prompt = "Create a professional, modern and responsive business website.
 
 Business Name: {$business->business_name}
@@ -70,6 +119,17 @@ Rules:
 - Omit missing information.
 - Return complete HTML with embedded CSS.
 - Return only HTML code.";
+
+        // Add extracted PDF information to the prompt
+        if (!empty(trim($extractedFileText))) {
+            $prompt .= "\n\nInformation extracted from uploaded PDF files:\n";
+
+            $prompt .= mb_substr(
+                $extractedFileText,
+                0,
+                12000
+            );
+        }
 
         // Try Gemini API
         try {
@@ -89,6 +149,7 @@ Rules:
             );
 
             if ($response->successful()) {
+
                 foreach ($response->json('outputs', []) as $output) {
                     if (($output['type'] ?? '') === 'text') {
                         $generatedWebsite .= $output['text'] ?? '';
@@ -97,8 +158,11 @@ Rules:
 
                 if (empty($generatedWebsite)) {
                     foreach ($response->json('steps', []) as $step) {
+
                         if (($step['type'] ?? '') === 'model_output') {
+
                             foreach ($step['content'] ?? [] as $content) {
+
                                 if (($content['type'] ?? '') === 'text') {
                                     $generatedWebsite .= $content['text'] ?? '';
                                 }
@@ -120,12 +184,24 @@ Rules:
 
         // Automatic fallback website
         if (empty(trim($generatedWebsite))) {
+
             $generationMethod = 'Template Fallback';
 
-            $name = htmlspecialchars($business->business_name, ENT_QUOTES, 'UTF-8');
-            $city = htmlspecialchars($business->city, ENT_QUOTES, 'UTF-8');
+            $name = htmlspecialchars(
+                $business->business_name,
+                ENT_QUOTES,
+                'UTF-8'
+            );
+
+            $city = htmlspecialchars(
+                $business->city,
+                ENT_QUOTES,
+                'UTF-8'
+            );
+
             $description = htmlspecialchars(
-                $business->description ?? 'Discover our services and learn more about our business.',
+                $business->description ??
+                'Discover our services and learn more about our business.',
                 ENT_QUOTES,
                 'UTF-8'
             );
@@ -133,8 +209,14 @@ Rules:
             $website = '';
 
             if ($business->website_url) {
-                $safeUrl = htmlspecialchars($business->website_url, ENT_QUOTES, 'UTF-8');
-                $website = "<a href=\"{$safeUrl}\" target=\"_blank\">Visit Our Website</a>";
+
+                $safeUrl = htmlspecialchars(
+                    $business->website_url,
+                    ENT_QUOTES,
+                    'UTF-8'
+                );
+
+                $website = "<a href=\"{$safeUrl}\" target=\"_blank\" rel=\"noopener noreferrer\">Visit Our Website</a>";
             }
 
             $generatedWebsite = <<<HTML
@@ -144,33 +226,49 @@ Rules:
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width, initial-scale=1.0">
 <title>{$name}</title>
+
 <style>
-* { box-sizing: border-box; }
+* {
+    box-sizing: border-box;
+}
+
 body {
     margin: 0;
     font-family: Arial, sans-serif;
     background: #fffaf5;
     color: #333;
 }
+
 header {
     background: #59352a;
     color: white;
     padding: 25px 8%;
     text-align: center;
 }
-header h1 { font-size: 38px; margin: 10px; }
+
+header h1 {
+    font-size: 38px;
+    margin: 10px;
+}
+
 .hero {
     padding: 90px 20px;
     text-align: center;
     background: #f5dfd0;
 }
-.hero h2 { font-size: 36px; color: #59352a; }
+
+.hero h2 {
+    font-size: 36px;
+    color: #59352a;
+}
+
 .hero p {
     max-width: 650px;
     margin: 20px auto;
     line-height: 1.8;
     font-size: 18px;
 }
+
 .button {
     display: inline-block;
     background: #59352a;
@@ -180,24 +278,37 @@ header h1 { font-size: 38px; margin: 10px; }
     border-radius: 6px;
     margin-top: 15px;
 }
+
 .about {
     padding: 55px 20px;
     text-align: center;
 }
-.about h2 { color: #59352a; }
+
+.about h2 {
+    color: #59352a;
+}
+
 footer {
     background: #59352a;
     color: white;
     padding: 22px;
     text-align: center;
 }
+
 @media(max-width:600px) {
-    header h1 { font-size: 27px; }
-    .hero h2 { font-size: 27px; }
+    header h1 {
+        font-size: 27px;
+    }
+
+    .hero h2 {
+        font-size: 27px;
+    }
 }
 </style>
 </head>
+
 <body>
+
 <header>
     <h1>{$name}</h1>
     <p>{$city}</p>
@@ -217,12 +328,51 @@ footer {
 <footer>
     <p>&copy; 2026 {$name}. All rights reserved.</p>
 </footer>
+
 </body>
 </html>
 HTML;
         }
+// Add uploaded images to the generated website
+if (!empty($uploadedImages)) {
 
-        // Save website in database
+    $imageGallery = '
+    <section style="padding:40px 20px; text-align:center; background:#fffaf5;">
+        <h2 style="color:#59352a;">Our Bakery Gallery</h2>
+        <div style="display:flex; flex-wrap:wrap; justify-content:center; gap:20px;">
+            ' . $uploadedImages . '
+        </div>
+    </section>';
+
+    $generatedWebsite = str_ireplace(
+        '</body>',
+        $imageGallery . '</body>',
+        $generatedWebsite
+    );
+}
+// Display extracted PDF information on the website
+if (!empty(trim($extractedFileText))) {
+    $safeDocumentText = nl2br(
+        htmlspecialchars($extractedFileText, ENT_QUOTES, 'UTF-8')
+    );
+
+    $documentSection = '
+    <section style="padding:40px 8%; background:#fff; line-height:1.8;">
+        <h2 style="color:#59352a; text-align:center;">
+            More About Our Business
+        </h2>
+        <div style="max-width:900px; margin:auto;">
+            ' . $safeDocumentText . '
+        </div>
+    </section>';
+
+    $generatedWebsite = str_ireplace(
+        '</body>',
+        $documentSection . '</body>',
+        $generatedWebsite
+    );
+}
+        // Save generated website in database
         $business->update([
             'generated_html' => $generatedWebsite,
         ]);
